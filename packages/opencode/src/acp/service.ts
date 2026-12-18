@@ -45,8 +45,10 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Provider } from "@/provider/provider"
 import type { Command } from "@/command"
+import { isDefaultTitle } from "@/session/session"
 
 export const AuthMethodID = "opencode-login"
+const TITLE_SYNC_TIMEOUT_MS = 2000
 
 export type Error = ACPError.Error
 type ServiceConnection = Pick<AgentSideConnection, "sessionUpdate"> &
@@ -90,6 +92,23 @@ export function make(input: {
   if (events) input.eventSubscription?.(events)
   const runUntilIdle = <A>(sessionId: string, fn: () => Promise<A>) =>
     events ? events.runUntilIdle(sessionId, fn) : fn()
+  const sendTitleUpdate = (sessionId: string, title: string | undefined) => {
+    const connection = input.connection
+    if (!connection || !title || isDefaultTitle(title)) return Effect.void
+    return Effect.promise(() =>
+      connection
+        .sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "session_info_update",
+            title,
+          },
+        })
+        .catch(() => {}),
+    )
+  }
+  const waitForTitle = (sessionId: string) =>
+    events ? Effect.promise(() => events.waitForTitle(sessionId, TITLE_SYNC_TIMEOUT_MS)) : Effect.void
 
   const initialize = Effect.fn("ACP.initialize")(function* (params: InitializeRequest) {
     const started = performance.now()
@@ -186,6 +205,7 @@ export function make(input: {
     const state = yield* session.create({
       id: created.id,
       cwd: params.cwd,
+      title: created.title,
       mcpServers: params.mcpServers,
       model: selected,
       variant,
@@ -226,6 +246,7 @@ export function make(input: {
     const state = yield* session.load({
       id: params.sessionId,
       cwd: params.cwd,
+      title: backing.title,
       mcpServers: params.mcpServers,
       model: restored.model,
       variant: restored.variant,
@@ -314,6 +335,7 @@ export function make(input: {
     const state = yield* session.load({
       id: params.sessionId,
       cwd: params.cwd,
+      title: backing.title,
       mcpServers: params.mcpServers ?? [],
       model: restored.model,
       variant: restored.variant,
@@ -385,6 +407,7 @@ export function make(input: {
     const state = yield* session.load({
       id: forked.id,
       cwd: params.cwd,
+      title: forked.title,
       mcpServers: params.mcpServers ?? [],
       model: restored.model,
       variant: restored.variant,
@@ -508,6 +531,8 @@ export function make(input: {
     setSessionModel,
     prompt: Effect.fn("ACP.prompt")(function* (params: PromptRequest) {
       const current = yield* session.get(params.sessionId)
+      const titlePending = !current.title || isDefaultTitle(current.title)
+      yield* sendTitleUpdate(current.id, current.title)
       const snapshot = yield* directorySnapshot(current.cwd)
       const selected = current.model ?? selectDefaultModel(snapshot)
       if (!current.model) {
@@ -539,6 +564,7 @@ export function make(input: {
             ),
           "session",
         )
+        if (titlePending) yield* waitForTitle(current.id)
         yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
         return yield* promptResponse(response.info, params.messageId)
       }
@@ -563,6 +589,7 @@ export function make(input: {
             ),
           "session",
         )
+        if (titlePending) yield* waitForTitle(current.id)
         yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
         return yield* promptResponse(response.info, params.messageId)
       }

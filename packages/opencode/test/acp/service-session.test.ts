@@ -197,6 +197,7 @@ describe("ACP service sessions", () => {
       get?: () => Promise<{
         data: {
           id: string
+          title?: string
           agent?: string
           model?: { id: string; providerID: string; variant?: string }
         }
@@ -346,6 +347,76 @@ describe("ACP service sessions", () => {
       events,
     }
   }
+
+  it("announces existing session title when prompting", async () => {
+    const { service, updates } = makeService([], {
+      get: () => Promise.resolve({ data: { id: "ses_loaded", title: "已存在标题" } }),
+    })
+
+    await Effect.runPromise(
+      service.loadSession({ cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }),
+    )
+    updates.length = 0
+    await Effect.runPromise(
+      service.prompt({
+        sessionId: "ses_loaded",
+        prompt: [{ type: "text", text: "你好" }],
+        messageId: "msg_1",
+      }),
+    )
+
+    expect(updates.map((item) => item.update).filter((update) => update.sessionUpdate === "session_info_update")).toEqual([
+      {
+        sessionUpdate: "session_info_update",
+        title: "已存在标题",
+      },
+    ])
+  })
+
+  it("waits for an asynchronously generated title before finishing the turn", async () => {
+    const { service, updates, events } = makeService([], {
+      get: () => Promise.resolve({ data: { id: "ses_generated", title: "New session - 2026-12-18T08:30:00.000Z" } }),
+      prompt: () => {
+        setTimeout(() => {
+          events.push({
+            id: "evt_title",
+            type: "session.updated",
+            properties: {
+              sessionID: "ses_generated",
+              info: {
+                id: "ses_generated",
+                title: "生成的会话标题",
+                time: { created: 1, updated: 1000 },
+              },
+            },
+          } as unknown as Event)
+        }, 10)
+        return Promise.resolve({
+          data: { info: assistantInfo({ input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }) },
+        })
+      },
+    })
+
+    await Effect.runPromise(
+      service.loadSession({ cwd: "/workspace", sessionId: "ses_generated", mcpServers: [] }),
+    )
+    updates.length = 0
+    await Effect.runPromise(
+      service.prompt({
+        sessionId: "ses_generated",
+        prompt: [{ type: "text", text: "你好" }],
+        messageId: "msg_1",
+      }),
+    )
+
+    expect(updates.map((item) => item.update).filter((update) => update.sessionUpdate === "session_info_update")).toEqual([
+      {
+        sessionUpdate: "session_info_update",
+        title: "生成的会话标题",
+        updatedAt: "1970-01-01T00:00:01.000Z",
+      },
+    ])
+  })
 
   it("creates a backed session with config options and command update", async () => {
     const { service, updates, mcpAdds } = makeService()

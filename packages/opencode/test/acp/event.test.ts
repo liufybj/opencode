@@ -319,6 +319,44 @@ async function createKnownSession(
 }
 
 describe("acp event routing", () => {
+  it("forwards generated session titles as session_info_update once per change", async () => {
+    const harness = createHarness()
+    await Effect.runPromise(
+      harness.session.create({
+        id: "ses_title",
+        cwd: "/workspace",
+        title: "New session - 2026-12-18T08:30:00.000Z",
+      }),
+    )
+    const event = {
+      id: "evt_title",
+      type: "session.updated",
+      properties: {
+        sessionID: "ses_title",
+        info: {
+          id: "ses_title",
+          title: "修复会话标题",
+          time: { created: 1, updated: 1000 },
+        },
+      },
+    } as unknown as Event
+
+    await harness.subscription.handle(event)
+    await harness.subscription.handle(event)
+
+    expect(await Effect.runPromise(harness.session.tryGet("ses_title"))).toMatchObject({ title: "修复会话标题" })
+    expect(harness.updates).toEqual([
+      {
+        sessionId: "ses_title",
+        update: {
+          sessionUpdate: "session_info_update",
+          title: "修复会话标题",
+          updatedAt: "1970-01-01T00:00:01.000Z",
+        },
+      },
+    ])
+  })
+
   it("routes message.part.delta by sessionID without cross-session pollution", async () => {
     const harness = createHarness()
     await createKnownSession(harness.session, "ses_a", { messageId: "msg_a", partId: "part_a", partType: "text" })

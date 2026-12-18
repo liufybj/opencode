@@ -3,12 +3,14 @@ import type {
   Event,
   EventMessagePartDelta,
   EventMessagePartUpdated,
+  EventSessionUpdated,
   OpencodeClient,
   Part,
   SessionMessageResponse,
   ToolPart,
 } from "@opencode-ai/sdk/v2"
 import { Effect } from "effect"
+import { isDefaultTitle } from "@/session/session"
 import { ACPSession } from "./session"
 import { ACPPermission } from "./permission"
 import { partsToContentChunks, type ReplayPart } from "./content"
@@ -42,6 +44,7 @@ export class Subscription {
   private readonly toolStarts = new Set<string>()
   private readonly connectionWaiters = new Set<() => void>()
   private readonly idleWaiters = new Map<string, Set<ReturnType<typeof signal>>>()
+  private readonly titleWaiters = new Map<string, Set<() => void>>()
   private readonly permission: ACPPermission.Handler
   private connected = false
   private started = false
@@ -69,6 +72,37 @@ export class Subscription {
     this.disconnected()
     for (const resolve of this.connectionWaiters) resolve()
     this.connectionWaiters.clear()
+    for (const waiters of this.titleWaiters.values()) {
+      for (const resolve of waiters) resolve()
+    }
+    this.titleWaiters.clear()
+  }
+
+  async waitForTitle(sessionId: string, timeoutMs: number) {
+    const current = await Effect.runPromise(this.input.session.tryGet(sessionId))
+    if (current?.title && !isDefaultTitle(current.title)) return
+    if (this.abort.signal.aborted) return
+    await new Promise<void>((resolve) => {
+      const waiters = this.titleWaiters.get(sessionId) ?? new Set<() => void>()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        if (timer) clearTimeout(timer)
+        waiters.delete(finish)
+        if (waiters.size === 0) this.titleWaiters.delete(sessionId)
+        resolve()
+      }
+      timer = setTimeout(finish, timeoutMs)
+      waiters.add(finish)
+      this.titleWaiters.set(sessionId, waiters)
+      void Effect.runPromise(this.input.session.tryGet(sessionId))
+        .then((latest) => {
+          if (latest?.title && !isDefaultTitle(latest.title)) finish()
+        })
+        .catch(() => {})
+    })
   }
 
   async runUntilIdle<A>(sessionId: string, request: () => Promise<A>) {
@@ -92,6 +126,8 @@ export class Subscription {
 
   async handle(event: Event) {
     switch (event.type) {
+      case "session.updated":
+        return this.handleSessionUpdated(event)
       case "session.status":
         if (event.properties.status.type === "idle") this.idle(event.properties.sessionID)
         return
@@ -186,6 +222,31 @@ export class Subscription {
     if (!waiters) return
     this.idleWaiters.delete(sessionId)
     for (const waiter of waiters) waiter.resolve()
+  }
+
+  private async handleSessionUpdated(event: EventSessionUpdated) {
+    const info = event.properties.info
+    if (!info?.id || !info.title || isDefaultTitle(info.title)) return
+    const session = await Effect.runPromise(this.input.session.tryGet(info.id))
+    if (!session || session.title === info.title) return
+    await Effect.runPromise(this.input.session.setTitle(info.id, info.title)).catch(() => {})
+    const updatedAt = info.time?.updated ? new Date(info.time.updated).toISOString() : undefined
+    try {
+      await this.input.connection.sessionUpdate({
+        sessionId: info.id,
+        update: {
+          sessionUpdate: "session_info_update",
+          title: info.title,
+          ...(updatedAt ? { updatedAt } : {}),
+        },
+      })
+    } finally {
+      const waiters = this.titleWaiters.get(info.id)
+      if (waiters) {
+        this.titleWaiters.delete(info.id)
+        for (const resolve of [...waiters]) resolve()
+      }
+    }
   }
 
   private async handlePartUpdated(event: EventMessagePartUpdated) {

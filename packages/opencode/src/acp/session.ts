@@ -24,6 +24,7 @@ export type KnownMessagePartMetadata = {
 export type Info = {
   id: string
   cwd: string
+  title?: string
   mcpServers: readonly McpServer[]
   createdAt: Date
   model?: SelectedModel
@@ -35,6 +36,7 @@ export type Info = {
 export type StoreInput = {
   id: string
   cwd: string
+  title?: string
   mcpServers?: readonly McpServer[]
   createdAt?: Date
   model?: SelectedModel
@@ -70,6 +72,7 @@ export type Interface = {
     sessionId: string,
     model: SelectedModel | undefined,
   ) => Effect.Effect<Info, ACPError.SessionNotFoundError>
+  readonly setTitle: (sessionId: string, title: string) => Effect.Effect<Info, ACPError.SessionNotFoundError>
   readonly getModel: (sessionId: string) => Effect.Effect<SelectedModel | undefined, ACPError.SessionNotFoundError>
   readonly setVariant: (
     sessionId: string,
@@ -142,6 +145,10 @@ const layer = Layer.effect(
       update(sessionId, (session) => ({ ...session, model })),
     )
 
+    const setTitle: Interface["setTitle"] = Effect.fn("ACP.Session.setTitle")((sessionId, title) =>
+      update(sessionId, (session) => ({ ...session, title })),
+    )
+
     const setVariant: Interface["setVariant"] = Effect.fn("ACP.Session.setVariant")((sessionId, variant) =>
       update(sessionId, (session) => ({ ...session, variant })),
     )
@@ -179,6 +186,7 @@ const layer = Layer.effect(
       tryGet,
       remove,
       setModel,
+      setTitle,
       getModel: Effect.fn("ACP.Session.getModel")(function* (sessionId) {
         return (yield* get(sessionId)).model
       }),
@@ -207,6 +215,7 @@ function makeSession(input: StoreInput): Info {
   return {
     id: input.id,
     cwd: input.cwd,
+    title: input.title,
     mcpServers: [...(input.mcpServers ?? [])],
     createdAt: input.createdAt ? new Date(input.createdAt) : new Date(),
     model: input.model,

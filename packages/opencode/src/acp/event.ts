@@ -13,6 +13,7 @@ import { Effect } from "effect"
 import { isDefaultTitle } from "@/session/session"
 import { ACPSession } from "./session"
 import { ACPPermission } from "./permission"
+import { ACPQuestion } from "./question"
 import { partsToContentChunks, type ReplayPart } from "./content"
 import {
   duplicateRunningToolUpdate,
@@ -24,7 +25,7 @@ import {
 } from "./tool"
 
 type Connection = Pick<AgentSideConnection, "sessionUpdate"> &
-  Partial<Pick<AgentSideConnection, "requestPermission" | "writeTextFile">>
+  Partial<Pick<AgentSideConnection, "requestPermission" | "writeTextFile" | "extMethod">>
 type GlobalEventEnvelope = {
   payload?: Event
 }
@@ -46,6 +47,7 @@ export class Subscription {
   private readonly idleWaiters = new Map<string, Set<ReturnType<typeof signal>>>()
   private readonly titleWaiters = new Map<string, Set<() => void>>()
   private readonly permission: ACPPermission.Handler
+  private readonly question: ACPQuestion.Handler
   private connected = false
   private started = false
 
@@ -57,6 +59,7 @@ export class Subscription {
     },
   ) {
     this.permission = new ACPPermission.Handler(input)
+    this.question = new ACPQuestion.Handler(input)
   }
 
   start() {
@@ -133,6 +136,9 @@ export class Subscription {
         return
       case "permission.asked":
         this.permission.handle(event)
+        return
+      case "question.asked":
+        this.question.handle(event)
         return
       case "message.part.updated":
         return this.handlePartUpdated(event)

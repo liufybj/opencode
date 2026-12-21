@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test"
+import { describe, expect, it } from "bun:test"
 import type { AgentSideConnection } from "@agentclientprotocol/sdk"
 import type { Event, OpencodeClient } from "@opencode-ai/sdk/v2"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -8,11 +8,21 @@ import { ACPSession } from "@/acp/session"
 
 type QuestionEvent = Extract<Event, { type: "question.asked" }>
 type SessionUpdateParams = Parameters<AgentSideConnection["sessionUpdate"]>[0]
+type ExtMethodParams = Parameters<AgentSideConnection["extMethod"]>
+type ExtMethodResult = Awaited<ReturnType<AgentSideConnection["extMethod"]>>
 
 function makeSessionService() {
   return ManagedRuntime.make(LayerNode.compile(ACPSession.node)).runSync(
     ACPSession.Service.use((service) => Effect.succeed(service)),
   )
+}
+
+const pollUntil = async (check: () => boolean, message: string, timeoutMs = 500) => {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error(message)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
 }
 
 function questionAsked(sessionID: string, id: string): QuestionEvent {
@@ -36,7 +46,7 @@ function questionAsked(sessionID: string, id: string): QuestionEvent {
   } as QuestionEvent
 }
 
-function harness(extMethod?: AgentSideConnection["extMethod"]) {
+function harness(extMethod?: (method: string, params: ExtMethodParams[1]) => Promise<ExtMethodResult>) {
   const replies: unknown[] = []
   const rejects: unknown[] = []
   const requests: Array<{ method: string; params: Record<string, unknown> }> = []
@@ -57,10 +67,15 @@ function harness(extMethod?: AgentSideConnection["extMethod"]) {
     sessionUpdate: (_params: SessionUpdateParams) => Promise.resolve(),
     ...(extMethod
       ? {
-          extMethod: (method: string, params: Record<string, unknown>) => {
-            requests.push({ method, params })
+          async extMethod(
+            this: { requests: Array<{ method: string; params: Record<string, unknown> }> },
+            method: string,
+            params: Record<string, unknown>,
+          ) {
+            this.requests.push({ method, params })
             return extMethod(method, params)
           },
+          requests,
         }
       : {}),
   } as Pick<AgentSideConnection, "sessionUpdate"> & Partial<Pick<AgentSideConnection, "extMethod">>
@@ -72,14 +87,12 @@ async function setup(h: ReturnType<typeof harness>, sessionId = "ses_q1") {
   return new ACPEvent.Subscription({ sdk: h.sdk, connection: h.connection, session: h.session })
 }
 
-afterEach(() => {})
-
 describe("ACP question bridge", () => {
   it("forwards question.asked and replies with answers", async () => {
     const h = harness(async () => ({ outcome: "answered", answers: [["覆盖"]] }))
     const sub = await setup(h)
     await sub.handle(questionAsked("ses_q1", "que_1"))
-    for (let i = 0; i < 100 && h.replies.length === 0; i++) await new Promise((r) => setTimeout(r, 5))
+    await pollUntil(() => h.replies.length === 1, "question was never replied")
     expect(h.requests[0]).toEqual({
       method: "session/request_question",
       params: {
@@ -88,7 +101,7 @@ describe("ACP question bridge", () => {
         questions: [questionAsked("ses_q1", "que_1").properties.questions[0]],
       },
     })
-    expect(h.replies).toEqual([{ requestID: "que_1", answers: [["覆盖"]] }])
+    expect(h.replies).toEqual([{ requestID: "que_1", answers: [["覆盖"]], directory: "/workspace" }])
     sub.stop()
   })
 
@@ -96,8 +109,8 @@ describe("ACP question bridge", () => {
     const h = harness(async () => ({ outcome: "rejected" }))
     const sub = await setup(h)
     await sub.handle(questionAsked("ses_q1", "que_2"))
-    for (let i = 0; i < 100 && h.rejects.length === 0; i++) await new Promise((r) => setTimeout(r, 5))
-    expect(h.rejects).toEqual([{ requestID: "que_2" }])
+    await pollUntil(() => h.rejects.length === 1, "question was never rejected")
+    expect(h.rejects).toEqual([{ requestID: "que_2", directory: "/workspace" }])
     expect(h.replies).toEqual([])
     sub.stop()
   })
@@ -106,8 +119,18 @@ describe("ACP question bridge", () => {
     const h = harness(undefined)
     const sub = await setup(h)
     await sub.handle(questionAsked("ses_q1", "que_3"))
-    for (let i = 0; i < 100 && h.rejects.length === 0; i++) await new Promise((r) => setTimeout(r, 5))
-    expect(h.rejects).toEqual([{ requestID: "que_3" }])
+    await pollUntil(() => h.rejects.length === 1, "question was never rejected")
+    expect(h.rejects).toEqual([{ requestID: "que_3", directory: "/workspace" }])
+    sub.stop()
+  })
+
+  it("rejects question when client returns a falsy non-throwing result", async () => {
+    const h = harness(async () => null as unknown as ExtMethodResult)
+    const sub = await setup(h)
+    await sub.handle(questionAsked("ses_q1", "que_5"))
+    await pollUntil(() => h.rejects.length === 1, "question was never rejected")
+    expect(h.rejects).toEqual([{ requestID: "que_5", directory: "/workspace" }])
+    expect(h.replies).toEqual([])
     sub.stop()
   })
 
@@ -115,7 +138,9 @@ describe("ACP question bridge", () => {
     const h = harness(async () => ({ outcome: "answered", answers: [["x"]] }))
     const sub = await setup(h)
     await sub.handle(questionAsked("ses_missing", "que_4"))
+    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(h.requests).toEqual([])
+    expect(h.replies).toEqual([])
     expect(h.rejects).toEqual([])
     sub.stop()
   })

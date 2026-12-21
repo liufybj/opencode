@@ -32,8 +32,9 @@ export class Handler {
   private async process(request: QuestionEvent["properties"]) {
     const session = await Effect.runPromise(this.input.session.tryGet(request.sessionID))
     if (!session) return
-    if (!this.input.connection.extMethod) {
-      await this.reject(request.id)
+    const connection = this.input.connection
+    if (!connection.extMethod) {
+      await this.reject(request.id, session.cwd)
       return
     }
     const params: Record<string, unknown> = {
@@ -42,24 +43,28 @@ export class Handler {
       questions: request.questions,
     }
     if (request.tool) params.tool = request.tool
-    const result = await this.input.connection.extMethod("session/request_question", params).catch(async () => {
-      await this.reject(request.id)
+    const result = await connection.extMethod("session/request_question", params).catch(async () => {
+      await this.reject(request.id, session.cwd)
       return undefined
     })
-    if (!result) return
-    if (result.outcome === "answered" && validAnswers(result.answers, request.questions.length)) {
+    if (isRecord(result) && result.outcome === "answered" && validAnswers(result.answers, request.questions.length)) {
       await this.input.sdk.question.reply({
         requestID: request.id,
-        answers: result.answers as string[][],
+        answers: result.answers,
+        directory: session.cwd,
       })
       return
     }
-    await this.reject(request.id)
+    await this.reject(request.id, session.cwd)
   }
 
-  private async reject(requestID: string) {
-    await this.input.sdk.question.reject({ requestID }).catch(() => {})
+  private async reject(requestID: string, directory: string) {
+    await this.input.sdk.question.reject({ requestID, directory }).catch(() => {})
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
 }
 
 function validAnswers(value: unknown, count: number): value is string[][] {

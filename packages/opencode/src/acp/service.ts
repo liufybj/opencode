@@ -70,6 +70,10 @@ export type Interface = {
   readonly setSessionModel: (input: SetSessionModelRequest) => Effect.Effect<SetSessionModelResponse, Error>
   readonly prompt: (input: PromptRequest) => Effect.Effect<PromptResponse, Error>
   readonly cancel: (input: CancelNotification) => Effect.Effect<void, Error>
+  readonly extMethod: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Effect.Effect<Record<string, unknown>, Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ACP/Service") {}
@@ -109,6 +113,69 @@ export function make(input: {
   }
   const waitForTitle = (sessionId: string) =>
     events ? Effect.promise(() => events.waitForTitle(sessionId, TITLE_SYNC_TIMEOUT_MS)) : Effect.void
+
+  const parseMetadataValue = Effect.fn("ACP.parseMetadataValue")(function* (value: unknown, field: string) {
+    if (value === undefined) return undefined
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return yield* new ACPError.InvalidParamsError({ field, reason: "must be a JSON object" })
+    }
+    return value as Record<string, unknown>
+  })
+  const parseRequestMetadata = Effect.fn("ACP.parseRequestMetadata")(function* (
+    meta: { [key: string]: unknown } | null | undefined,
+  ) {
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined
+    return yield* parseMetadataValue(meta.metadata, "metadata")
+  })
+  const refreshSessionMetadata = Effect.fn("ACP.refreshSessionMetadata")(function* (options: {
+    sessionId: string
+    cwd: string
+    current?: Record<string, unknown>
+    incoming?: Record<string, unknown>
+    strict: boolean
+    fetchCurrent?: boolean
+  }) {
+    if (options.incoming === undefined) return options.current
+    let current = options.current
+    if (options.fetchCurrent) {
+      const backing = yield* request(
+        () => input.sdk.session.get({ directory: options.cwd, sessionID: options.sessionId }, { throwOnError: true }),
+        "session",
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to fetch ACP session metadata", {
+            error,
+            sessionID: options.sessionId,
+          }).pipe(Effect.as(undefined)),
+        ),
+      )
+      if (!backing) return current
+      current = asMetadata(backing.metadata)
+    }
+    const merged = { ...(current ?? {}), ...options.incoming }
+    const update = request(
+      () =>
+        input.sdk.session.update(
+          { directory: options.cwd, sessionID: options.sessionId, metadata: merged },
+          { throwOnError: true },
+        ),
+      "session",
+    )
+    if (options.strict) {
+      const updated = yield* update
+      return asMetadata(updated.metadata) ?? merged
+    }
+    const updated = yield* update.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("failed to refresh ACP session metadata", {
+          error,
+          sessionID: options.sessionId,
+        }).pipe(Effect.as(undefined)),
+      ),
+    )
+    if (!updated) return current
+    return asMetadata(updated.metadata) ?? merged
+  })
 
   const initialize = Effect.fn("ACP.initialize")(function* (params: InitializeRequest) {
     const started = performance.now()
@@ -181,6 +248,7 @@ export function make(input: {
 
   const newSession = Effect.fn("ACP.newSession")(function* (params: NewSessionRequest) {
     const started = performance.now()
+    const requestMetadata = yield* parseRequestMetadata(params._meta)
     const snapshot = yield* directorySnapshot(params.cwd)
     const selected = selectDefaultModel(snapshot)
     const variant = selectVariant(snapshot, selected)
@@ -197,11 +265,13 @@ export function make(input: {
               id: selected.modelID,
               ...(variant ? { variant } : {}),
             },
+            ...(requestMetadata !== undefined ? { metadata: requestMetadata } : {}),
           },
           { throwOnError: true },
         ),
       "session",
     )
+    const metadata = asMetadata(created.metadata) ?? requestMetadata
     const state = yield* session.create({
       id: created.id,
       cwd: params.cwd,
@@ -210,12 +280,14 @@ export function make(input: {
       model: selected,
       variant,
       modeId,
+      metadata,
     })
     sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers)
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
 
+    const meta = metadataField(state.metadata)
     const response = {
       sessionId: state.id,
       configOptions: configOptions(snapshot, {
@@ -223,17 +295,26 @@ export function make(input: {
         variant: state.variant,
         modeId: state.modeId,
       }),
+      ...(meta ? { _meta: meta } : {}),
     }
     ACPProfile.duration("acp.newSession", started)
     return response
   })
 
   const loadSession = Effect.fn("ACP.loadSession")(function* (params: LoadSessionRequest) {
+    const requestMetadata = yield* parseRequestMetadata(params._meta)
     const snapshot = yield* directorySnapshot(params.cwd)
     const backing = yield* request(
       () => input.sdk.session.get({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
     )
+    const metadata = yield* refreshSessionMetadata({
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      current: asMetadata(backing.metadata),
+      incoming: requestMetadata,
+      strict: false,
+    })
     const messages = yield* request(
       () => input.sdk.session.messages({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
@@ -251,6 +332,7 @@ export function make(input: {
       model: restored.model,
       variant: restored.variant,
       modeId: restored.modeId,
+      metadata,
     })
     sessionSnapshots.set(state.id, snapshot)
 
@@ -258,12 +340,14 @@ export function make(input: {
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
     yield* replayMessages(events, messages)
 
+    const meta = metadataField(state.metadata)
     return {
       configOptions: configOptions(snapshot, {
         model: state.model ?? restored.model,
         variant: state.variant,
         modeId: state.modeId,
       }),
+      ...(meta ? { _meta: meta } : {}),
     }
   })
 
@@ -282,21 +366,29 @@ export function make(input: {
       "session",
     )
     const serverEntries = sessions.map(
-      (item): SessionInfo => ({
-        sessionId: item.id,
-        cwd: item.directory,
-        title: item.title,
-        updatedAt: new Date(item.time.updated).toISOString(),
-      }),
+      (item): SessionInfo => {
+        const meta = metadataField(asMetadata(item.metadata))
+        return {
+          sessionId: item.id,
+          cwd: item.directory,
+          title: item.title,
+          updatedAt: new Date(item.time.updated).toISOString(),
+          ...(meta ? { _meta: meta } : {}),
+        }
+      },
     )
     const liveEntries = (yield* session.list(params.cwd ?? undefined))
       .filter((item) => !serverEntries.some((entry) => entry.sessionId === item.id))
       .map(
-        (item): SessionInfo => ({
-          sessionId: item.id,
-          cwd: item.cwd,
-          updatedAt: item.createdAt.toISOString(),
-        }),
+        (item): SessionInfo => {
+          const meta = metadataField(item.metadata)
+          return {
+            sessionId: item.id,
+            cwd: item.cwd,
+            updatedAt: item.createdAt.toISOString(),
+            ...(meta ? { _meta: meta } : {}),
+          }
+        },
       )
     const sorted = [...liveEntries, ...serverEntries].toSorted(
       (a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime(),
@@ -314,11 +406,19 @@ export function make(input: {
   })
 
   const resumeSession = Effect.fn("ACP.resumeSession")(function* (params: ResumeSessionRequest) {
+    const requestMetadata = yield* parseRequestMetadata(params._meta)
     const snapshot = yield* directorySnapshot(params.cwd)
     const backing = yield* request(
       () => input.sdk.session.get({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
     )
+    const metadata = yield* refreshSessionMetadata({
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      current: asMetadata(backing.metadata),
+      incoming: requestMetadata,
+      strict: false,
+    })
     const messages = yield* request(
       () =>
         input.sdk.session.messages(
@@ -340,18 +440,21 @@ export function make(input: {
       model: restored.model,
       variant: restored.variant,
       modeId: restored.modeId,
+      metadata,
     })
     sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers ?? [])
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
 
+    const meta = metadataField(state.metadata)
     return {
       configOptions: configOptions(snapshot, {
         model: state.model ?? restored.model,
         variant: state.variant,
         modeId: state.modeId,
       }),
+      ...(meta ? { _meta: meta } : {}),
     }
   })
 
@@ -382,6 +485,7 @@ export function make(input: {
   })
 
   const forkSession = Effect.fn("ACP.forkSession")(function* (params: ForkSessionRequest) {
+    const requestMetadata = yield* parseRequestMetadata(params._meta)
     const snapshot = yield* directorySnapshot(params.cwd)
     const forked = yield* request(
       () =>
@@ -394,6 +498,13 @@ export function make(input: {
         ),
       "session",
     )
+    const metadata = yield* refreshSessionMetadata({
+      sessionId: forked.id,
+      cwd: params.cwd,
+      current: asMetadata(forked.metadata),
+      incoming: requestMetadata,
+      strict: false,
+    })
     const messages = yield* request(
       () =>
         input.sdk.session.messages({ directory: params.cwd, sessionID: forked.id, limit: 20 }, { throwOnError: true }),
@@ -412,6 +523,7 @@ export function make(input: {
       model: restored.model,
       variant: restored.variant,
       modeId: restored.modeId,
+      metadata,
     })
     sessionSnapshots.set(state.id, snapshot)
 
@@ -419,6 +531,7 @@ export function make(input: {
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
     yield* replayMessages(events, messages)
 
+    const meta = metadataField(state.metadata)
     return {
       sessionId: state.id,
       configOptions: configOptions(snapshot, {
@@ -426,6 +539,7 @@ export function make(input: {
         variant: state.variant,
         modeId: state.modeId,
       }),
+      ...(meta ? { _meta: meta } : {}),
     }
   })
 
@@ -517,6 +631,71 @@ export function make(input: {
     return {}
   })
 
+  const getSessionMetadata = Effect.fn("ACP.getSessionMetadata")(function* (params: Record<string, unknown>) {
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : ""
+    if (!sessionId) {
+      return yield* new ACPError.InvalidParamsError({ field: "sessionId", reason: "is required" })
+    }
+    const current = yield* session.tryGet(sessionId)
+    if (current) return { metadata: cloneMetadata(current.metadata) ?? {} }
+    const cwd = typeof params.cwd === "string" && params.cwd.length > 0 ? params.cwd : undefined
+    if (!cwd) return yield* new ACPError.SessionNotFoundError({ sessionId })
+    const backing = yield* request(
+      () => input.sdk.session.get({ directory: cwd, sessionID: sessionId }, { throwOnError: true }),
+      "session",
+    )
+    return { metadata: cloneMetadata(asMetadata(backing.metadata)) ?? {} }
+  })
+
+  const updateSessionMetadata = Effect.fn("ACP.updateSessionMetadata")(function* (params: Record<string, unknown>) {
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : ""
+    if (!sessionId) {
+      return yield* new ACPError.InvalidParamsError({ field: "sessionId", reason: "is required" })
+    }
+    if (params.metadata === undefined) {
+      return yield* new ACPError.InvalidParamsError({ field: "metadata", reason: "is required" })
+    }
+    const incoming = yield* parseMetadataValue(params.metadata, "metadata")
+    if (incoming === undefined) {
+      return yield* new ACPError.InvalidParamsError({ field: "metadata", reason: "must be a JSON object" })
+    }
+    const current = yield* session.tryGet(sessionId)
+    let cwd = current?.cwd ?? (typeof params.cwd === "string" && params.cwd.length > 0 ? params.cwd : undefined)
+    let existing = current?.metadata
+    if (!current) {
+      if (!cwd) return yield* new ACPError.SessionNotFoundError({ sessionId })
+      const backing = yield* request(
+        () => input.sdk.session.get({ directory: cwd, sessionID: sessionId }, { throwOnError: true }),
+        "session",
+      )
+      existing = asMetadata(backing.metadata)
+    }
+    if (!cwd) return yield* new ACPError.SessionNotFoundError({ sessionId })
+    const merged = { ...(existing ?? {}), ...incoming }
+    const updated = yield* request(
+      () =>
+        input.sdk.session.update(
+          { directory: cwd, sessionID: sessionId, metadata: merged },
+          { throwOnError: true },
+        ),
+      "session",
+    )
+    const metadata = asMetadata(updated.metadata) ?? merged
+    if (current) yield* session.setMetadata(sessionId, metadata)
+    return { metadata: cloneMetadata(metadata) ?? {} }
+  })
+
+  const extMethod = Effect.fn("ACP.extMethod")(function* (method: string, params: Record<string, unknown>) {
+    switch (method) {
+      case "session/get_metadata":
+        return yield* getSessionMetadata(params)
+      case "session/update_metadata":
+        return yield* updateSessionMetadata(params)
+      default:
+        return yield* new ACPError.UnsupportedOperationError({ method })
+    }
+  })
+
   return {
     initialize,
     authenticate,
@@ -530,7 +709,19 @@ export function make(input: {
     setSessionMode,
     setSessionModel,
     prompt: Effect.fn("ACP.prompt")(function* (params: PromptRequest) {
+      const requestMetadata = yield* parseRequestMetadata(params._meta)
       const current = yield* session.get(params.sessionId)
+      if (requestMetadata !== undefined) {
+        const metadata = yield* refreshSessionMetadata({
+          sessionId: current.id,
+          cwd: current.cwd,
+          current: current.metadata,
+          incoming: requestMetadata,
+          strict: false,
+          fetchCurrent: true,
+        })
+        if (metadata !== current.metadata) yield* session.setMetadata(params.sessionId, metadata)
+      }
       const titlePending = !current.title || isDefaultTitle(current.title)
       yield* sendTitleUpdate(current.id, current.title)
       const snapshot = yield* directorySnapshot(current.cwd)
@@ -616,7 +807,22 @@ export function make(input: {
       return yield* promptResponse(undefined, params.messageId)
     }),
     cancel,
+    extMethod,
   }
+}
+
+function asMetadata(value: unknown): Record<string, unknown> | undefined {
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+function cloneMetadata(metadata: Record<string, unknown> | undefined) {
+  return metadata === undefined ? undefined : structuredClone(metadata)
+}
+
+function metadataField(metadata: Record<string, unknown> | undefined) {
+  return metadata === undefined ? undefined : { metadata: cloneMetadata(metadata) }
 }
 
 function makeSessionService() {

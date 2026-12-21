@@ -194,12 +194,16 @@ describe("ACP service sessions", () => {
     messages: readonly { info: unknown; parts: readonly unknown[] }[] = [],
     options?: {
       abort?: (input: { sessionID: string }) => Promise<{ data: boolean }>
+      create?: (input: { directory?: string; metadata?: Record<string, unknown> }) => Promise<{
+        data: { id: string; title?: string; metadata?: Record<string, unknown> }
+      }>
       get?: () => Promise<{
         data: {
           id: string
           title?: string
           agent?: string
           model?: { id: string; providerID: string; variant?: string }
+          metadata?: Record<string, unknown>
         }
       }>
       fork?: (input: { sessionID: string }) => Promise<{
@@ -207,8 +211,14 @@ describe("ACP service sessions", () => {
           id: string
           agent?: string
           model?: { id: string; providerID: string; variant?: string }
+          metadata?: Record<string, unknown>
         }
       }>
+      update?: (input: {
+        sessionID: string
+        directory?: string
+        metadata?: Record<string, unknown>
+      }) => Promise<{ data: { id?: string; metadata?: Record<string, unknown> } }>
       prompt?: (input: unknown) => Promise<{ data: { info: ReturnType<typeof assistantInfo> } }>
       sessionUpdate?: (update: SessionNotification) => Promise<void>
     },
@@ -217,6 +227,8 @@ describe("ACP service sessions", () => {
     const mcpAdds: string[] = []
     const aborts: string[] = []
     const forks: string[] = []
+    const creates: unknown[] = []
+    const metadataUpdates: Array<{ sessionID: string; directory?: string; metadata?: Record<string, unknown> }> = []
     const prompts: unknown[] = []
     const commands: unknown[] = []
     const summarizes: unknown[] = []
@@ -227,6 +239,7 @@ describe("ACP service sessions", () => {
       directory: index % 2 === 0 ? "/workspace" : "/other",
       title: `Session ${index + 1}`,
       time: { created: index + 1, updated: index + 1 },
+      ...(index === 0 ? { metadata: { "msea:traceId": "trace-ses-1" } } : {}),
     }))
     const sdk = {
       global: {
@@ -257,8 +270,31 @@ describe("ACP service sessions", () => {
           }),
       },
       session: {
-        create: () => Promise.resolve({ data: { id: "ses_new" } }),
+        create: async (input: { directory?: string; metadata?: Record<string, unknown> } = {}) => {
+          creates.push(input)
+          return (
+            options?.create?.(input) ??
+            Promise.resolve({
+              data: {
+                id: "ses_new",
+                ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+              },
+            })
+          )
+        },
         get: options?.get ?? (() => Promise.resolve({ data: { id: "ses_loaded" } })),
+        update: async (input: { sessionID: string; directory?: string; metadata?: Record<string, unknown> }) => {
+          metadataUpdates.push(input)
+          return (
+            options?.update?.(input) ??
+            Promise.resolve({
+              data: {
+                id: input.sessionID,
+                ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+              },
+            })
+          )
+        },
         list: (input: { directory?: string }) =>
           Promise.resolve({
             data: input.directory ? sessions.filter((session) => session.directory === input.directory) : sessions,
@@ -340,6 +376,8 @@ describe("ACP service sessions", () => {
       mcpAdds,
       aborts,
       forks,
+      creates,
+      metadataUpdates,
       prompts,
       commands,
       summarizes,
@@ -888,6 +926,169 @@ describe("ACP service sessions", () => {
 
     expect(result.configOptions?.find((option) => option.id === "effort")?.currentValue).toBe("high")
     expect(result.configOptions?.find((option) => option.id === "mode")?.currentValue).toBe("plan")
+  })
+
+  it("creates a session with request metadata and returns it", async () => {
+    const { service, creates } = makeService()
+    const metadata = { "msea:userId": "u-1", "msea:isUseV2": true, plugin: { nested: ["keep"] } }
+    const created = await Effect.runPromise(
+      service.newSession({ cwd: "/workspace", mcpServers: [], _meta: { metadata } }),
+    )
+
+    expect(creates[0]).toEqual(expect.objectContaining({ metadata }))
+    expect(created._meta).toEqual({ metadata })
+    const read = await Effect.runPromise(service.extMethod("session/get_metadata", { sessionId: created.sessionId }))
+    expect(read).toEqual({ metadata })
+  })
+
+  it("merges metadata on load while preserving existing engine keys", async () => {
+    const { service, metadataUpdates } = makeService([], {
+      get: () =>
+        Promise.resolve({
+          data: {
+            id: "ses_loaded",
+            metadata: { "plugin:keep": "yes", "msea:userId": "old", "msea:onlyOld": "keep" },
+          },
+        }),
+    })
+    const loaded = await Effect.runPromise(
+      service.loadSession({
+        cwd: "/workspace",
+        sessionId: "ses_loaded",
+        mcpServers: [],
+        _meta: { metadata: { "msea:userId": "new", "msea:traceId": "trace-1" } },
+      }),
+    )
+
+    const expected = {
+      "plugin:keep": "yes",
+      "msea:userId": "new",
+      "msea:onlyOld": "keep",
+      "msea:traceId": "trace-1",
+    }
+    expect(metadataUpdates).toEqual([
+      { directory: "/workspace", sessionID: "ses_loaded", metadata: expected },
+    ])
+    expect(loaded._meta).toEqual({ metadata: expected })
+    expect(
+      await Effect.runPromise(service.extMethod("session/get_metadata", { sessionId: "ses_loaded" })),
+    ).toEqual({ metadata: expected })
+  })
+
+  it("refreshes metadata before prompt using the latest engine metadata", async () => {
+    let engineMetadata: Record<string, unknown> | undefined = { "plugin:beforeLoad": "keep" }
+    const { service, metadataUpdates, prompts } = makeService([], {
+      get: () =>
+        Promise.resolve({
+          data: { id: "ses_prompt", metadata: engineMetadata },
+        }),
+      update: (input) => {
+        engineMetadata = input.metadata
+        return Promise.resolve({ data: { id: input.sessionID, metadata: input.metadata } })
+      },
+    })
+    await Effect.runPromise(service.loadSession({ cwd: "/workspace", sessionId: "ses_prompt", mcpServers: [] }))
+    engineMetadata = { ...engineMetadata, "plugin:addedAfterLoad": "also-keep" }
+
+    await Effect.runPromise(
+      service.prompt({
+        sessionId: "ses_prompt",
+        prompt: [{ type: "text", text: "hello" }],
+        _meta: { metadata: { "msea:traceId": "trace-2", "msea:isUseV2": true } },
+      }),
+    )
+
+    const expected = {
+      "plugin:beforeLoad": "keep",
+      "plugin:addedAfterLoad": "also-keep",
+      "msea:traceId": "trace-2",
+      "msea:isUseV2": true,
+    }
+    expect(metadataUpdates.at(-1)).toEqual({
+      directory: "/workspace",
+      sessionID: "ses_prompt",
+      metadata: expected,
+    })
+    expect(prompts).toHaveLength(1)
+    expect(
+      await Effect.runPromise(service.extMethod("session/get_metadata", { sessionId: "ses_prompt" })),
+    ).toEqual({ metadata: expected })
+  })
+
+  it("updates metadata through the extension method with merge semantics", async () => {
+    const { service, metadataUpdates } = makeService([], {
+      get: () =>
+        Promise.resolve({
+          data: { id: "ses_loaded", metadata: { existing: "keep", override: "old" } },
+        }),
+    })
+    await Effect.runPromise(service.loadSession({ cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }))
+
+    const updated = await Effect.runPromise(
+      service.extMethod("session/update_metadata", {
+        sessionId: "ses_loaded",
+        metadata: { override: "new", added: 1 },
+      }),
+    )
+
+    const expected = { existing: "keep", override: "new", added: 1 }
+    expect(updated).toEqual({ metadata: expected })
+    expect(metadataUpdates.at(-1)).toEqual({
+      directory: "/workspace",
+      sessionID: "ses_loaded",
+      metadata: expected,
+    })
+    expect(
+      await Effect.runPromise(service.extMethod("session/get_metadata", { sessionId: "ses_loaded" })),
+    ).toEqual({ metadata: expected })
+  })
+
+  it("rejects malformed metadata and unknown extension methods", async () => {
+    const { service } = makeService()
+    const invalidNew = await Effect.runPromise(
+      service
+        .newSession({ cwd: "/workspace", mcpServers: [], _meta: { metadata: ["not", "object"] } })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+    expect(invalidNew.code).toBe(-32602)
+
+    const missingUpdate = await Effect.runPromise(
+      service
+        .extMethod("session/update_metadata", { sessionId: "ses_missing" })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+    expect(missingUpdate.code).toBe(-32602)
+
+    const unknown = await Effect.runPromise(
+      service
+        .extMethod("session/unknown", {})
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+    expect(unknown.code).toBe(-32601)
+  })
+
+  it("returns metadata on loaded sessions, forks, and list entries", async () => {
+    const { service } = makeService([], {
+      get: () => Promise.resolve({ data: { id: "ses_meta", metadata: { "msea:userId": "u-2" } } }),
+      fork: (input) =>
+        Promise.resolve({
+          data: { id: `fork_${input.sessionID}`, metadata: { "msea:userId": "u-2" } },
+        }),
+    })
+
+    const loaded = await Effect.runPromise(
+      service.loadSession({ cwd: "/workspace", sessionId: "ses_meta", mcpServers: [] }),
+    )
+    expect(loaded._meta).toEqual({ metadata: { "msea:userId": "u-2" } })
+
+    const forked = await Effect.runPromise(
+      service.forkSession({ cwd: "/workspace", sessionId: "ses_meta", mcpServers: [] }),
+    )
+    expect(forked._meta).toEqual({ metadata: { "msea:userId": "u-2" } })
+
+    const listed = await Effect.runPromise(service.listSessions({ cwd: "/workspace" }))
+    const target = listed.sessions.find((item) => item.sessionId === "ses_1")
+    expect(target?._meta).toEqual({ metadata: { "msea:traceId": "trace-ses-1" } })
   })
 
   it("maps provider auth failures to auth-required request errors", async () => {

@@ -30,6 +30,7 @@ export type Info = {
   model?: SelectedModel
   variant?: string
   modeId?: string
+  metadata?: Record<string, unknown>
   knownParts: ReadonlyMap<string, KnownMessagePartMetadata>
 }
 
@@ -42,6 +43,7 @@ export type StoreInput = {
   model?: SelectedModel
   variant?: string
   modeId?: string
+  metadata?: Record<string, unknown>
 }
 
 export type RecordPartMetadataInput = {
@@ -84,6 +86,13 @@ export type Interface = {
     modeId: string | undefined,
   ) => Effect.Effect<Info, ACPError.SessionNotFoundError>
   readonly getMode: (sessionId: string) => Effect.Effect<string | undefined, ACPError.SessionNotFoundError>
+  readonly setMetadata: (
+    sessionId: string,
+    metadata: Record<string, unknown> | undefined,
+  ) => Effect.Effect<Info, ACPError.SessionNotFoundError>
+  readonly getMetadata: (
+    sessionId: string,
+  ) => Effect.Effect<Record<string, unknown> | undefined, ACPError.SessionNotFoundError>
   readonly recordPartMetadata: (
     input: RecordPartMetadataInput,
   ) => Effect.Effect<KnownMessagePartMetadata, ACPError.SessionNotFoundError>
@@ -157,6 +166,10 @@ const layer = Layer.effect(
       update(sessionId, (session) => ({ ...session, modeId })),
     )
 
+    const setMetadata: Interface["setMetadata"] = Effect.fn("ACP.Session.setMetadata")((sessionId, metadata) =>
+      update(sessionId, (session) => ({ ...session, metadata: cloneMetadata(metadata) })),
+    )
+
     const recordPartMetadata: Interface["recordPartMetadata"] = Effect.fn("ACP.Session.recordPartMetadata")((input) => {
       const metadata = {
         messageId: input.messageId,
@@ -198,6 +211,10 @@ const layer = Layer.effect(
       getMode: Effect.fn("ACP.Session.getMode")(function* (sessionId) {
         return (yield* get(sessionId)).modeId
       }),
+      setMetadata,
+      getMetadata: Effect.fn("ACP.Session.getMetadata")(function* (sessionId) {
+        return cloneMetadata((yield* get(sessionId)).metadata)
+      }),
       recordPartMetadata,
       getPartMetadata: Effect.fn("ACP.Session.getPartMetadata")(function* (input) {
         return (yield* get(input.sessionId)).knownParts.get(partMetadataKey(input))
@@ -221,6 +238,7 @@ function makeSession(input: StoreInput): Info {
     model: input.model,
     variant: input.variant,
     modeId: input.modeId,
+    metadata: cloneMetadata(input.metadata),
     knownParts: new Map(),
   }
 }
@@ -230,8 +248,13 @@ function snapshot(session: Info): Info {
     ...session,
     mcpServers: [...session.mcpServers],
     createdAt: new Date(session.createdAt),
+    metadata: cloneMetadata(session.metadata),
     knownParts: new Map(session.knownParts),
   }
+}
+
+function cloneMetadata(metadata: Record<string, unknown> | undefined) {
+  return metadata === undefined ? undefined : structuredClone(metadata)
 }
 
 function partMetadataKey(input: { messageId: string; partId: string }) {

@@ -134,6 +134,19 @@ describe("ACP question bridge", () => {
     sub.stop()
   })
 
+  it("rejects exactly once when extMethod throws", async () => {
+    const h = harness(async () => {
+      throw new Error("bridge unavailable")
+    })
+    const sub = await setup(h)
+    await sub.handle(questionAsked("ses_q1", "que_6"))
+    await pollUntil(() => h.rejects.length === 1, "question was never rejected")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.rejects).toEqual([{ requestID: "que_6", directory: "/workspace" }])
+    expect(h.replies).toEqual([])
+    sub.stop()
+  })
+
   it("rejects unknown session question without calling client", async () => {
     const h = harness(async () => ({ outcome: "answered", answers: [["x"]] }))
     const sub = await setup(h)

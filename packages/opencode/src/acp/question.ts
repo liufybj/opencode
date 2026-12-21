@@ -43,10 +43,13 @@ export class Handler {
       questions: request.questions,
     }
     if (request.tool) params.tool = request.tool
-    const result = await connection.extMethod("session/request_question", params).catch(async () => {
+    let result: unknown
+    try {
+      result = await connection.extMethod("session/request_question", params)
+    } catch {
       await this.reject(request.id, session.cwd)
-      return undefined
-    })
+      return
+    }
     if (isRecord(result) && result.outcome === "answered" && validAnswers(result.answers, request.questions.length)) {
       await this.input.sdk.question.reply({
         requestID: request.id,

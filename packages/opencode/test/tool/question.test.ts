@@ -90,6 +90,25 @@ describe("tool.question", () => {
     }),
   )
 
+  it.instance("should pass custom data and return the custom result to the model", () =>
+    Effect.gen(function* () {
+      const question = yield* Question.Service
+      const toolInfo = yield* QuestionTool
+      const tool = yield* toolInfo.init()
+      const data = { kind: "template-picker", items: [{ id: "tpl_1", name: "作品集" }] }
+
+      const fiber = yield* tool.execute({ data }, ctx).pipe(Effect.forkScoped)
+      const item = yield* pending(question)
+      expect(item.questions).toEqual([])
+      expect(item.data).toEqual(data)
+      yield* question.reply({ requestID: item.id, result: { templateId: "tpl_1" } })
+
+      const result = yield* Fiber.join(fiber)
+      expect(result.output).toContain(`User result: {"templateId":"tpl_1"}.`)
+      expect(result.metadata.result).toEqual({ templateId: "tpl_1" })
+    }),
+  )
+
   // intentionally removed the zod validation due to tool call errors, hoping prompting is gonna be good enough
   //   test("should throw an Error for header exceeding 30 characters", async () => {
   //     const tool = await QuestionTool.init()

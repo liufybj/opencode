@@ -16,6 +16,7 @@ const assertions: PermissionV2.AssertInput[] = []
 let captured: QuestionV2.AskInput | undefined
 let reject = false
 let deny = false
+let result: QuestionV2.Result | undefined
 const capturedInput = () => captured
 const permission = Layer.succeed(
   PermissionV2.Service,
@@ -37,7 +38,16 @@ const question = Layer.succeed(
     ask: (input: QuestionV2.AskInput) =>
       Effect.sync(() => {
         captured = input
-      }).pipe(Effect.andThen(reject ? Effect.fail(new QuestionV2.RejectedError()) : Effect.succeed([["Build"], []]))),
+      }).pipe(
+        Effect.andThen(
+          reject
+            ? Effect.fail(new QuestionV2.RejectedError())
+            : Effect.succeed({
+                answers: [["Build"], []],
+                ...(result !== undefined ? { result } : {}),
+              }),
+        ),
+      ),
     reply: () => Effect.die("unused"),
     reject: () => Effect.die("unused"),
     list: () => Effect.die("unused"),
@@ -77,6 +87,7 @@ describe("QuestionTool", () => {
       captured = undefined
       reject = false
       deny = false
+      result = undefined
       const registry = yield* ToolRegistry.Service
       const questions = [
         {
@@ -123,11 +134,52 @@ describe("QuestionTool", () => {
     }),
   )
 
+  it.effect("passes custom data and returns result to the model", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      result = { templateId: "tpl_1" }
+      const registry = yield* ToolRegistry.Service
+      const data = { kind: "template-picker", items: [{ id: "tpl_1" }] }
+
+      expect(
+        yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-question-data", name: "question", input: { data } },
+        }),
+      ).toEqual({
+        result: {
+          type: "text",
+          value: `User result: {"templateId":"tpl_1"}. You can now continue with the user's response in mind.`,
+        },
+        output: {
+          structured: { answers: [["Build"], []], result: { templateId: "tpl_1" } },
+          content: [
+            {
+              type: "text",
+              text: `User result: {"templateId":"tpl_1"}. You can now continue with the user's response in mind.`,
+            },
+          ],
+        },
+      })
+      expect(capturedInput()).toEqual({
+        sessionID,
+        questions: [],
+        data,
+        tool: { messageID: toolIdentity.assistantMessageID, callID: "call-question-data" },
+      })
+      result = undefined
+    }),
+  )
+
   it.effect("does not invent tool ownership metadata without a durable registry source", () =>
     Effect.gen(function* () {
       captured = undefined
       reject = false
       deny = false
+      result = undefined
       const registryService = yield* ToolRegistry.Service
 
       yield* executeTool(registryService, {

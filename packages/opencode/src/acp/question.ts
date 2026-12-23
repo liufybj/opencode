@@ -42,6 +42,7 @@ export class Handler {
       requestId: request.id,
       questions: request.questions,
     }
+    if (request.data !== undefined) params.data = request.data
     if (request.tool) params.tool = request.tool
     let result: unknown
     try {
@@ -50,11 +51,12 @@ export class Handler {
       await this.reject(request.id, session.cwd)
       return
     }
-    if (isRecord(result) && result.outcome === "answered" && validAnswers(result.answers, request.questions.length)) {
+    if (validReply(result, request)) {
       await this.input.sdk.question.reply({
         requestID: request.id,
-        answers: result.answers,
+        answers: result.answers ?? [],
         directory: session.cwd,
+        ...(result.result !== undefined ? { result: result.result } : {}),
       })
       return
     }
@@ -73,6 +75,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function validAnswers(value: unknown, count: number): value is string[][] {
   if (!Array.isArray(value) || value.length !== count) return false
   return value.every((item) => Array.isArray(item) && item.every((entry) => typeof entry === "string"))
+}
+
+function validReply(
+  value: unknown,
+  request: QuestionEvent["properties"],
+): value is { outcome: "answered"; answers?: string[][]; result?: unknown } {
+  if (!isRecord(value) || value.outcome !== "answered") return false
+  const hasResult = resultPresent(value)
+  if (request.questions.length === 0) {
+    if (!hasResult) return false
+    return value.answers === undefined || validAnswers(value.answers, 0)
+  }
+  return validAnswers(value.answers, request.questions.length)
+}
+
+function resultPresent(value: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(value, "result") && value.result !== undefined
 }
 
 export * as ACPQuestion from "./question"

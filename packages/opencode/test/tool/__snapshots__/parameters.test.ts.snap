@@ -198,10 +198,17 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "data": {
+      "description": "Extension field. Leave unset unless the active skill explicitly requires it and specifies how to fill it.",
+    },
     "questions": {
       "description": "Questions to ask",
       "items": {
         "properties": {
+          "defaultValue": {
+            "description": "Prefill the custom text input with this value",
+            "type": "string",
+          },
           "header": {
             "description": "Very short label (max 30 chars)",
             "type": "string",
@@ -221,6 +228,10 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
                 "label": {
                   "description": "Display text (1-5 words, concise)",
                   "type": "string",
+                },
+                "selected": {
+                  "description": "Preselect this option (default: false)",
+                  "type": "boolean",
                 },
               },
               "required": [
@@ -246,9 +257,6 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
       "type": "array",
     },
   },
-  "required": [
-    "questions",
-  ],
   "type": "object",
 }
 `;

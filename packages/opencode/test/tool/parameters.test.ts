@@ -207,9 +207,13 @@ describe("tool parameters", () => {
           },
         ],
       })
-      expect(parsed.questions.length).toBe(1)
+      expect(parsed.questions?.length).toBe(1)
     })
-    test("rejects missing questions", () => {
+    test("accepts custom data", () => {
+      const parsed = parse(Question, { data: { kind: "picker", items: [{ id: "tpl_1" }] } })
+      expect(parsed.data).toEqual({ kind: "picker", items: [{ id: "tpl_1" }] })
+    })
+    test("rejects missing questions and data", () => {
       expect(accepts(Question, {})).toBe(false)
     })
   })

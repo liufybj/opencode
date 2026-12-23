@@ -38,10 +38,22 @@ export const Prompt = Schema.Struct(base).annotate({ identifier: "QuestionPrompt
 export const Tool = Schema.Struct({ messageID: SessionV1.MessageID, callID: Schema.String }).annotate({
   identifier: "QuestionTool",
 })
+export const Data = Schema.Json.annotate({
+  description: "Opaque custom payload rendered by the client",
+})
+export type Data = typeof Data.Type
+export const Result = Schema.Json.annotate({
+  description: "Opaque custom result returned to the model",
+})
+export type Result = typeof Result.Type
+
 export const Request = Schema.Struct({
   id: ID,
   sessionID: SessionID,
   questions: Schema.Array(Info).annotate({ description: "Questions to ask" }),
+  data: Schema.optional(Data).annotate({
+    description: "Opaque custom payload rendered by the client",
+  }),
   tool: Schema.optional(Tool),
 }).annotate({ identifier: "QuestionRequest" })
 export const Answer = Schema.Array(Schema.String).annotate({ identifier: "QuestionAnswer" })
@@ -49,11 +61,15 @@ export const Reply = Schema.Struct({
   answers: Schema.Array(Answer).annotate({
     description: "User answers in order of questions (each answer is an array of selected labels)",
   }),
+  result: Schema.optional(Result).annotate({
+    description: "Opaque custom result returned to the model",
+  }),
 }).annotate({ identifier: "QuestionReply" })
 export const Replied = Schema.Struct({
   sessionID: SessionID,
   requestID: ID,
-  answers: Schema.Array(Answer),
+  answers: Schema.optional(Schema.Array(Answer)),
+  result: Schema.optional(Result),
 }).annotate({
   identifier: "QuestionReplied",
 })

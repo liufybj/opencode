@@ -20,7 +20,8 @@ export const questionHandlers = HttpApiBuilder.group(InstanceHttpApi, "question"
       yield* svc
         .reply({
           requestID: ctx.params.requestID,
-          answers: ctx.payload.answers,
+          ...(ctx.payload.answers !== undefined ? { answers: ctx.payload.answers } : {}),
+          ...(ctx.payload.result !== undefined ? { result: ctx.payload.result } : {}),
         })
         .pipe(
           Effect.catchTag("Question.NotFoundError", (error) =>

@@ -2705,10 +2705,16 @@ export type QuestionsListRequestsOutput = {
     readonly questions: ReadonlyArray<{
       readonly question: string
       readonly header: string
-      readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>
+      readonly options: ReadonlyArray<{
+        readonly label: string
+        readonly description: string
+        readonly selected?: boolean
+      }>
       readonly multiple?: boolean
+      readonly defaultValue?: string
       readonly custom?: boolean
     }>
+    readonly data?: JsonValue
     readonly tool?: { readonly messageID: string; readonly callID: string }
   }>
 }
@@ -2722,10 +2728,16 @@ export type QuestionsListOutput = {
     readonly questions: ReadonlyArray<{
       readonly question: string
       readonly header: string
-      readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>
+      readonly options: ReadonlyArray<{
+        readonly label: string
+        readonly description: string
+        readonly selected?: boolean
+      }>
       readonly multiple?: boolean
+      readonly defaultValue?: string
       readonly custom?: boolean
     }>
+    readonly data?: JsonValue
     readonly tool?: { readonly messageID: string; readonly callID: string }
   }>
 }["data"]
@@ -2733,7 +2745,8 @@ export type QuestionsListOutput = {
 export type QuestionsReplyInput = {
   readonly sessionID: { readonly sessionID: string; readonly requestID: string }["sessionID"]
   readonly requestID: { readonly sessionID: string; readonly requestID: string }["requestID"]
-  readonly answers: { readonly answers: ReadonlyArray<ReadonlyArray<string>> }["answers"]
+  readonly answers: { readonly answers: ReadonlyArray<ReadonlyArray<string>>; readonly result?: JsonValue }["answers"]
+  readonly result?: { readonly answers: ReadonlyArray<ReadonlyArray<string>>; readonly result?: JsonValue }["result"]
 }
 
 export type QuestionsReplyOutput = void

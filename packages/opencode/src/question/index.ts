@@ -18,6 +18,10 @@ export const Request = QuestionV1.Request
 export type Request = typeof Request.Type
 export const Answer = QuestionV1.Answer
 export type Answer = typeof Answer.Type
+export const Data = QuestionV1.Data
+export type Data = typeof Data.Type
+export const Result = QuestionV1.Result
+export type Result = typeof Result.Type
 export const Reply = QuestionV1.Reply
 export type Reply = typeof Reply.Type
 export const Replied = QuestionV1.Replied
@@ -34,9 +38,14 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Que
   requestID: QuestionID,
 }) {}
 
+export interface AskResult {
+  readonly answers: ReadonlyArray<Answer>
+  readonly result?: Result
+}
+
 interface PendingEntry {
   info: Request
-  deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
+  deferred: Deferred.Deferred<AskResult, RejectedError>
 }
 
 interface State {
@@ -49,11 +58,13 @@ export interface Interface {
   readonly ask: (input: {
     sessionID: SessionID
     questions: ReadonlyArray<Info>
+    data?: Data
     tool?: Tool
-  }) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
+  }) => Effect.Effect<AskResult, RejectedError>
   readonly reply: (input: {
     requestID: QuestionID
-    answers: ReadonlyArray<Answer>
+    answers?: ReadonlyArray<Answer>
+    result?: Result
   }) => Effect.Effect<void, NotFoundError>
   readonly reject: (requestID: QuestionID) => Effect.Effect<void, NotFoundError>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -87,17 +98,19 @@ const layer = Layer.effect(
     const ask = Effect.fn("Question.ask")(function* (input: {
       sessionID: SessionID
       questions: ReadonlyArray<Info>
+      data?: Data
       tool?: Tool
     }) {
       const pending = (yield* InstanceState.get(state)).pending
       const id = QuestionID.ascending()
       yield* Effect.logInfo("asking", { id, questions: input.questions.length })
 
-      const deferred = yield* Deferred.make<ReadonlyArray<Answer>, RejectedError>()
+      const deferred = yield* Deferred.make<AskResult, RejectedError>()
       const info: Request = {
         id,
         sessionID: input.sessionID,
         questions: input.questions,
+        ...(input.data !== undefined ? { data: input.data } : {}),
         tool: input.tool,
       }
       pending.set(id, { info, deferred })
@@ -113,7 +126,8 @@ const layer = Layer.effect(
 
     const reply = Effect.fn("Question.reply")(function* (input: {
       requestID: QuestionID
-      answers: ReadonlyArray<Answer>
+      answers?: ReadonlyArray<Answer>
+      result?: Result
     }) {
       const pending = (yield* InstanceState.get(state)).pending
       const existing = pending.get(input.requestID)
@@ -126,9 +140,13 @@ const layer = Layer.effect(
       yield* events.publish(Event.Replied, {
         sessionID: existing.info.sessionID,
         requestID: existing.info.id,
-        answers: input.answers.map((a) => [...a]),
+        ...(input.answers !== undefined ? { answers: input.answers.map((a) => [...a]) } : {}),
+        ...(input.result !== undefined ? { result: input.result } : {}),
       })
-      yield* Deferred.succeed(existing.deferred, input.answers)
+      yield* Deferred.succeed(existing.deferred, {
+        answers: input.answers ?? [],
+        ...(input.result !== undefined ? { result: input.result } : {}),
+      })
     })
 
     const reject = Effect.fn("Question.reject")(function* (requestID: QuestionID) {

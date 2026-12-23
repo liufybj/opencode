@@ -27,6 +27,12 @@ export type Request = typeof Request.Type
 export const Answer = Question.Answer
 export type Answer = typeof Answer.Type
 
+export const Data = Question.Data
+export type Data = typeof Data.Type
+
+export const Result = Question.Result
+export type Result = typeof Result.Type
+
 export const Reply = Question.Reply
 export type Reply = typeof Reply.Type
 
@@ -45,16 +51,23 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Que
 export interface AskInput {
   readonly sessionID: SessionSchema.ID
   readonly questions: ReadonlyArray<Info>
+  readonly data?: Data
   readonly tool?: Tool
+}
+
+export interface AskResult {
+  readonly answers: ReadonlyArray<Answer>
+  readonly result?: Result
 }
 
 export interface ReplyInput {
   readonly requestID: ID
-  readonly answers: ReadonlyArray<Answer>
+  readonly answers?: ReadonlyArray<Answer>
+  readonly result?: Result
 }
 
 export interface Interface {
-  readonly ask: (input: AskInput) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
+  readonly ask: (input: AskInput) => Effect.Effect<AskResult, RejectedError>
   readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
   readonly reject: (requestID: ID) => Effect.Effect<void, NotFoundError>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -64,7 +77,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
 
 interface Pending {
   readonly request: Request
-  readonly deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
+  readonly deferred: Deferred.Deferred<AskResult, RejectedError>
 }
 
 /**
@@ -94,8 +107,14 @@ const layer = Layer.effect(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const id = ID.ascending()
-          const deferred = yield* Deferred.make<ReadonlyArray<Answer>, RejectedError>()
-          const request: Request = { id, ...input }
+          const deferred = yield* Deferred.make<AskResult, RejectedError>()
+          const request: Request = {
+            id,
+            sessionID: input.sessionID,
+            questions: input.questions,
+            ...(input.data !== undefined ? { data: input.data } : {}),
+            ...(input.tool !== undefined ? { tool: input.tool } : {}),
+          }
           pending.set(id, { request, deferred })
           return yield* events.publish(Event.Asked, request).pipe(
             Effect.andThen(restore(Deferred.await(deferred))),
@@ -117,9 +136,13 @@ const layer = Layer.effect(
           yield* events.publish(Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
-            answers: input.answers.map((answer) => [...answer]),
+            ...(input.answers !== undefined ? { answers: input.answers.map((answer) => [...answer]) } : {}),
+            ...(input.result !== undefined ? { result: input.result } : {}),
           })
-          yield* Deferred.succeed(existing.deferred, input.answers)
+          yield* Deferred.succeed(existing.deferred, {
+            answers: input.answers?.map((answer) => [...answer]) ?? [],
+            ...(input.result !== undefined ? { result: input.result } : {}),
+          })
           pending.delete(input.requestID)
         }),
       ),

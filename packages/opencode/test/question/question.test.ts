@@ -18,6 +18,7 @@ const lifecycle = testEffect(Layer.mergeAll(questionLayer, testInstanceStoreLaye
 const askEffect = Effect.fn("QuestionTest.ask")(function* (input: {
   sessionID: SessionID
   questions: ReadonlyArray<Question.Info>
+  data?: Question.Data
   tool?: Question.Tool
 }) {
   const question = yield* Question.Service
@@ -28,7 +29,8 @@ const listEffect = Question.Service.use((svc) => svc.list())
 
 const replyEffect = Effect.fn("QuestionTest.reply")(function* (input: {
   requestID: QuestionID
-  answers: ReadonlyArray<Question.Answer>
+  answers?: ReadonlyArray<Question.Answer>
+  result?: Question.Result
 }) {
   const question = yield* Question.Service
   yield* question.reply(input)
@@ -149,7 +151,35 @@ it.instance(
         answers: [["Option 1"]],
       })
 
-      expect(yield* Fiber.join(fiber)).toEqual([["Option 1"]])
+      expect(yield* Fiber.join(fiber)).toEqual({ answers: [["Option 1"]] })
+    }),
+  { git: true },
+)
+
+it.instance(
+  "ask - preserves custom data and resolves result",
+  () =>
+    Effect.gen(function* () {
+      const data = {
+        kind: "template-picker",
+        items: [
+          { id: "tpl_1", name: "作品集" },
+          { id: "tpl_2", name: "企业官网" },
+        ],
+      }
+      const result = { templateId: "tpl_1" }
+      const fiber = yield* askEffect({
+        sessionID: SessionID.make("ses_custom"),
+        questions: [],
+        data,
+      }).pipe(Effect.forkScoped)
+
+      const pending = yield* waitForPending(1)
+      expect(pending[0].questions).toEqual([])
+      expect(pending[0].data).toEqual(data)
+
+      yield* replyEffect({ requestID: pending[0].id, answers: [], result })
+      expect(yield* Fiber.join(fiber)).toEqual({ answers: [], result })
     }),
   { git: true },
 )
@@ -313,7 +343,7 @@ it.instance(
         answers: [["Build"], ["Dev"]],
       })
 
-      expect(yield* Fiber.join(fiber)).toEqual([["Build"], ["Dev"]])
+      expect(yield* Fiber.join(fiber)).toEqual({ answers: [["Build"], ["Dev"]] })
     }),
   { git: true },
 )

@@ -55,10 +55,22 @@ export const Tool = Schema.Struct({
 }).annotate({ identifier: "QuestionV2.Tool" })
 export interface Tool extends Schema.Schema.Type<typeof Tool> {}
 
+export const Data = Schema.Json.annotate({
+  description: "Opaque custom payload rendered by the client",
+})
+export type Data = typeof Data.Type
+export const Result = Schema.Json.annotate({
+  description: "Opaque custom result returned to the model",
+})
+export type Result = typeof Result.Type
+
 export const Request = Schema.Struct({
   id: ID,
   sessionID: SessionID,
   questions: Schema.Array(Info).annotate({ description: "Questions to ask" }),
+  data: Data.pipe(optional).annotate({
+    description: "Opaque custom payload rendered by the client",
+  }),
   tool: Tool.pipe(optional),
 }).annotate({ identifier: "QuestionV2.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
@@ -70,6 +82,9 @@ export const Reply = Schema.Struct({
   answers: Schema.Array(Answer).annotate({
     description: "User answers in order of questions (each answer is an array of selected labels)",
   }),
+  result: Result.pipe(optional).annotate({
+    description: "Opaque custom result returned to the model",
+  }),
 }).annotate({ identifier: "QuestionV2.Reply" })
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}
 
@@ -79,7 +94,8 @@ const Replied = define({
   schema: {
     sessionID: SessionID,
     requestID: ID,
-    answers: Schema.Array(Answer),
+    answers: Schema.Array(Answer).pipe(optional),
+    result: Result.pipe(optional),
   },
 })
 const Rejected = define({

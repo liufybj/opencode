@@ -51,12 +51,27 @@ describe("QuestionV2", () => {
       expect(yield* service.list()).toEqual([request])
       yield* service.reply({ requestID: request.id, answers: [["One"]] })
 
-      expect(yield* Fiber.join(fiber)).toEqual([["One"]])
+      expect(yield* Fiber.join(fiber)).toEqual({ answers: [["One"]] })
       expect(yield* service.list()).toEqual([])
       expect(published.map((event) => [event.type, event.data])).toEqual([
         [QuestionV2.Event.Asked.type, request],
         [QuestionV2.Event.Replied.type, { sessionID, requestID: request.id, answers: [["One"]] }],
       ])
+    }),
+  )
+
+  it.effect("preserves custom data and settles a custom result", () =>
+    Effect.gen(function* () {
+      const service = yield* QuestionV2.Service
+      const data = { kind: "template-picker", items: [{ id: "tpl_1" }] }
+      const result = { templateId: "tpl_1" }
+      const { fiber, request } = yield* waitForAsk(service, { sessionID, questions: [], data })
+
+      expect(request.questions).toEqual([])
+      expect(request.data).toEqual(data)
+      yield* service.reply({ requestID: request.id, answers: [], result })
+
+      expect(yield* Fiber.join(fiber)).toEqual({ answers: [], result })
     }),
   )
 

@@ -98,7 +98,11 @@ export type Event =
 export type QuestionReplied = {
   sessionID: string
   requestID: string
-  answers: Array<QuestionAnswer>
+  answers?: Array<QuestionAnswer>
+  /**
+   * Opaque custom result returned to the model
+   */
+  result?: unknown
 }
 
 export type QuestionRejected = {
@@ -701,6 +705,7 @@ export type QuestionOption = {
    * Explanation of choice
    */
   description: string
+  selected?: boolean
 }
 
 export type QuestionInfo = {
@@ -717,6 +722,7 @@ export type QuestionInfo = {
    */
   options: Array<QuestionOption>
   multiple?: boolean
+  defaultValue?: string
   custom?: boolean
 }
 
@@ -1338,6 +1344,7 @@ export type GlobalEvent = {
            * Questions to ask
            */
           questions: Array<QuestionV2Info>
+          data?: unknown
           tool?: QuestionV2Tool
         }
       }
@@ -1347,7 +1354,8 @@ export type GlobalEvent = {
         properties: {
           sessionID: string
           requestID: string
-          answers: Array<QuestionV2Answer>
+          answers?: Array<QuestionV2Answer>
+          result?: unknown
         }
       }
     | {
@@ -1515,6 +1523,7 @@ export type GlobalEvent = {
            * Questions to ask
            */
           questions: Array<QuestionInfo>
+          data?: unknown
           tool?: QuestionTool
         }
       }
@@ -1524,7 +1533,8 @@ export type GlobalEvent = {
         properties: {
           sessionID: string
           requestID: string
-          answers: Array<QuestionAnswer>
+          answers?: Array<QuestionAnswer>
+          result?: unknown
         }
       }
     | {
@@ -1758,6 +1768,7 @@ export type ProviderConfig = {
      * Timeout in milliseconds between streamed SSE chunks for this provider (default: 300000). If no chunk arrives within this window, the request is aborted. Set to false to disable timeout.
      */
     chunkTimeout?: number | false
+    discoverModels?: boolean
     [key: string]: unknown | string | boolean | number | false | number | false | number | false | undefined
   }
   models?: {
@@ -2476,6 +2487,7 @@ export type QuestionRequest = {
    * Questions to ask
    */
   questions: Array<QuestionInfo>
+  data?: unknown
   tool?: QuestionTool
 }
 
@@ -2850,7 +2862,11 @@ export type QuestionReplied2 = {
   data: {
     sessionID: string
     requestID: string
-    answers: Array<QuestionAnswer>
+    answers?: Array<QuestionAnswer>
+    /**
+     * Opaque custom result returned to the model
+     */
+    result?: unknown
   }
 }
 
@@ -3156,6 +3172,7 @@ export type QuestionV2Option = {
    * Explanation of choice
    */
   description: string
+  selected?: boolean
 }
 
 export type QuestionV2Info = {
@@ -3172,6 +3189,7 @@ export type QuestionV2Info = {
    */
   options: Array<QuestionV2Option>
   multiple?: boolean
+  defaultValue?: string
   custom?: boolean
 }
 
@@ -5637,6 +5655,10 @@ export type QuestionV2Asked = {
      * Questions to ask
      */
     questions: Array<QuestionV2Info>
+    /**
+     * Opaque custom payload rendered by the client
+     */
+    data?: unknown
     tool?: QuestionV2Tool
   }
 }
@@ -5656,7 +5678,11 @@ export type QuestionV2Replied = {
   data: {
     sessionID: string
     requestID: string
-    answers: Array<QuestionV2Answer>
+    answers?: Array<QuestionV2Answer>
+    /**
+     * Opaque custom result returned to the model
+     */
+    result?: unknown
   }
 }
 
@@ -5966,6 +5992,10 @@ export type QuestionAsked = {
      * Questions to ask
      */
     questions: Array<QuestionInfo>
+    /**
+     * Opaque custom payload rendered by the client
+     */
+    data?: unknown
     tool?: QuestionTool
   }
 }
@@ -6132,6 +6162,7 @@ export type QuestionV2Request = {
    * Questions to ask
    */
   questions: Array<QuestionV2Info>
+  data?: unknown
   tool?: QuestionV2Tool
 }
 
@@ -6140,6 +6171,7 @@ export type QuestionV2Reply = {
    * User answers in order of questions (each answer is an array of selected labels)
    */
   answers: Array<QuestionV2Answer>
+  result?: unknown
 }
 
 export type ReferenceLocalSource = {
@@ -6836,6 +6868,10 @@ export type EventQuestionV2Asked = {
      * Questions to ask
      */
     questions: Array<QuestionV2Info>
+    /**
+     * Opaque custom payload rendered by the client
+     */
+    data?: unknown
     tool?: QuestionV2Tool
   }
 }
@@ -6846,7 +6882,11 @@ export type EventQuestionV2Replied = {
   properties: {
     sessionID: string
     requestID: string
-    answers: Array<QuestionV2Answer>
+    answers?: Array<QuestionV2Answer>
+    /**
+     * Opaque custom result returned to the model
+     */
+    result?: unknown
   }
 }
 
@@ -6975,6 +7015,10 @@ export type EventQuestionAsked = {
      * Questions to ask
      */
     questions: Array<QuestionInfo>
+    /**
+     * Opaque custom payload rendered by the client
+     */
+    data?: unknown
     tool?: QuestionTool
   }
 }
@@ -6985,7 +7029,11 @@ export type EventQuestionReplied = {
   properties: {
     sessionID: string
     requestID: string
-    answers: Array<QuestionAnswer>
+    answers?: Array<QuestionAnswer>
+    /**
+     * Opaque custom result returned to the model
+     */
+    result?: unknown
   }
 }
 
@@ -9186,6 +9234,7 @@ export type QuestionReplyData = {
      * User answers in order of questions (each answer is an array of selected labels)
      */
     answers: Array<QuestionAnswer>
+    result?: unknown
   }
   path: {
     requestID: string

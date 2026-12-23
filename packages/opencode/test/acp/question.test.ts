@@ -25,23 +25,27 @@ const pollUntil = async (check: () => boolean, message: string, timeoutMs = 500)
   }
 }
 
-function questionAsked(sessionID: string, id: string): QuestionEvent {
+function questionAsked(sessionID: string, id: string, data?: unknown): QuestionEvent {
   return {
     id: `evt_${id}`,
     type: "question.asked",
     properties: {
       id,
       sessionID,
-      questions: [
-        {
-          question: "是否覆盖已有文件？",
-          header: "覆盖策略",
-          options: [{ label: "覆盖", description: "替换现有文件", selected: true }],
-          multiple: false,
-          defaultValue: "覆盖",
-          custom: true,
-        },
-      ] as unknown as QuestionEvent["properties"]["questions"],
+      questions:
+        (data === undefined
+          ? [
+              {
+                question: "是否覆盖已有文件？",
+                header: "覆盖策略",
+                options: [{ label: "覆盖", description: "替换现有文件", selected: true }],
+                multiple: false,
+                defaultValue: "覆盖",
+                custom: true,
+              },
+            ]
+          : []) as unknown as QuestionEvent["properties"]["questions"],
+      ...(data !== undefined ? { data } : {}),
     },
   } as QuestionEvent
 }
@@ -102,6 +106,38 @@ describe("ACP question bridge", () => {
       },
     })
     expect(h.replies).toEqual([{ requestID: "que_1", answers: [["覆盖"]], directory: "/workspace" }])
+    sub.stop()
+  })
+
+  it("forwards custom data and replies with the custom result", async () => {
+    const data = { kind: "template-picker", items: [{ id: "tpl_1", name: "作品集" }] }
+    const result = { templateId: "tpl_1" }
+    const h = harness(async () => ({ outcome: "answered", result }))
+    const sub = await setup(h, "ses_q2")
+    await sub.handle(questionAsked("ses_q2", "que_custom", data))
+    await pollUntil(() => h.replies.length === 1, "question was never replied")
+    expect(h.requests[0]).toEqual({
+      method: "session/request_question",
+      params: {
+        sessionId: "ses_q2",
+        requestId: "que_custom",
+        questions: [],
+        data,
+      },
+    })
+    expect(h.replies).toEqual([
+      { requestID: "que_custom", answers: [], result, directory: "/workspace" },
+    ])
+    sub.stop()
+  })
+
+  it("rejects a custom data question answered without a result", async () => {
+    const h = harness(async () => ({ outcome: "answered", answers: [] }))
+    const sub = await setup(h, "ses_q3")
+    await sub.handle(questionAsked("ses_q3", "que_custom_missing", { kind: "picker" }))
+    await pollUntil(() => h.rejects.length === 1, "question was never rejected")
+    expect(h.rejects).toEqual([{ requestID: "que_custom_missing", directory: "/workspace" }])
+    expect(h.replies).toEqual([])
     sub.stop()
   })
 
